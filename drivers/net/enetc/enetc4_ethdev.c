@@ -3,36 +3,51 @@
  */
 
 #include <stdbool.h>
-
-#include <ethdev_pci.h>
+#include <rte_kvargs.h>
 #include <rte_random.h>
 #include <dpaax_iova_table.h>
 #include <kpage_ncache_api.h>
-#include <rte_kvargs.h>
 #include "base/enetc4_hw.h"
 #include "enetc_logs.h"
 #include "enetc.h"
+
+/*
+ * Per-ring Tx/Rx BDR registers dumped by .get_reg (shared by PF and VF).
+ * The array sizes here must match the extern declarations in enetc.h, which
+ * carry explicit dimensions so RTE_DIM() works at the use sites in enetc4_vf.c
+ * (a separate translation unit). The explicit dimensions below turn any drift
+ * between the initializer and the declared size into a compile error instead
+ * of a silent mismatch.
+ */
+const uint32_t enetc4_txbdr_regs[6] = {
+	ENETC_TBMR, ENETC_TBSR, ENETC_TBBAR0, ENETC_TBBAR1,
+	ENETC_TBCIR, ENETC_TBLENR,
+};
+
+const uint32_t enetc4_rxbdr_regs[8] = {
+	ENETC_RBMR, ENETC_RBSR, ENETC_RBBSR, ENETC_RBCIR,
+	ENETC_RBBAR0, ENETC_RBBAR1, ENETC_RBPIR, ENETC_RBLENR,
+};
 
 /* Supported Rx offloads */
 static uint64_t dev_rx_offloads_sup =
 	RTE_ETH_RX_OFFLOAD_IPV4_CKSUM |
 	RTE_ETH_RX_OFFLOAD_UDP_CKSUM |
 	RTE_ETH_RX_OFFLOAD_TCP_CKSUM |
+	RTE_ETH_RX_OFFLOAD_SCATTER |
 	RTE_ETH_RX_OFFLOAD_KEEP_CRC |
 	RTE_ETH_RX_OFFLOAD_TCP_LRO;
-
 
 /* Supported Tx offloads */
 static uint64_t dev_tx_offloads_sup =
 	RTE_ETH_TX_OFFLOAD_IPV4_CKSUM |
 	RTE_ETH_TX_OFFLOAD_UDP_CKSUM |
 	RTE_ETH_TX_OFFLOAD_TCP_CKSUM |
+	RTE_ETH_TX_OFFLOAD_MULTI_SEGS |
 	RTE_ETH_TX_OFFLOAD_TCP_TSO |
 	RTE_ETH_TX_OFFLOAD_UDP_TSO;
 
-#define ENETC4_TXQ_PRIORITIES "enetc4_txq_prior"
-#define ENETC4_TXQ_WRR        "enetc4_txq_wrr"
-#define ENETC4_NC_MEMORY      "nc"
+#define ENETC4_NC_MEMORY	"nc"
 
 static int parse_reserve(const char *key __rte_unused,
 			 const char *value __rte_unused,
@@ -57,45 +72,50 @@ static int parse_reserve(const char *key __rte_unused,
 	return 0;
 }
 
-static int parse_nc(const char *key __rte_unused,
-		    const char *value, void *extra_args)
-{
-	struct rte_eth_dev *dev = extra_args;
-	struct enetc_eth_hw *hw =
-		ENETC_DEV_PRIVATE_TO_HW(dev->data->dev_private);
-
-	if (value && atoi(value) == 1)
-		hw->nc_mode = 1;
-
-	return 0;
-}
-
-
-static int parse_txq_prior(const char *key __rte_unused, const char *value,
-				void *opaque)
+static int
+parse_txq_prior(const char *key __rte_unused, const char *value, void *opaque)
 {
 	struct rte_eth_dev *dev = (struct rte_eth_dev *)opaque;
 	struct enetc_eth_hw *hw =
 				ENETC_DEV_PRIVATE_TO_HW(dev->data->dev_private);
 	char *input_str;
+	char *saveptr = NULL;
 	char *str;
 	uint32_t i = 0;
 
 	input_str = strdup(value);
 	if (!input_str)
-		return -1;
+		return -ENOMEM;
 
-	rte_free(hw->txq_prior);
-	hw->txq_prior = rte_zmalloc(NULL, hw->max_tx_queues * sizeof(uint32_t), 0);
+	free(hw->txq_prior);
+	hw->txq_prior = calloc(hw->max_tx_queues, sizeof(uint32_t));
 	if (!hw->txq_prior) {
 		free(input_str);
-		return -1;
+		return -ENOMEM;
 	}
 
-	str = strtok(input_str, "|");
+	str = strtok_r(input_str, "|", &saveptr);
 	while (str != NULL && i < hw->max_tx_queues) {
-		hw->txq_prior[i++] = atoi(str) & ENETC_TBMR_PRIO_MASK;
-		str = strtok(NULL, "|");
+		char *endptr = NULL;
+		unsigned long prio;
+
+		errno = 0;
+		prio = strtoul(str, &endptr, 10);
+		/*
+		 * strtoul() accepts a leading '-' and wraps it, so reject it
+		 * explicitly. Priority must fit in ENETC_TBMR[PRIO] (0..7).
+		 */
+		if (errno != 0 || endptr == str || *endptr != '\0' ||
+		    str[0] == '-' || prio > ENETC_TBMR_PRIO_MASK) {
+			ENETC_PMD_ERR("Invalid Tx priority value '%s' (expected 0..%u)",
+				      str, ENETC_TBMR_PRIO_MASK);
+			free(hw->txq_prior);
+			hw->txq_prior = NULL;
+			free(input_str);
+			return -EINVAL;
+		}
+		hw->txq_prior[i++] = (uint32_t)prio;
+		str = strtok_r(NULL, "|", &saveptr);
 	}
 
 	free(input_str);
@@ -110,31 +130,43 @@ static int parse_txq_wrr(const char *key __rte_unused, const char *value,
 	struct enetc_eth_hw *hw =
 			ENETC_DEV_PRIVATE_TO_HW(dev->data->dev_private);
 	char *input_str;
+	char *saveptr = NULL;
 	char *str;
 	uint32_t i = 0;
-	int w;
 
 	input_str = strdup(value);
 	if (!input_str)
-		return -1;
+		return -ENOMEM;
 
-	rte_free(hw->txq_wrr);
-	hw->txq_wrr = rte_zmalloc(NULL,
-			hw->max_tx_queues * sizeof(uint32_t), 0);
+	free(hw->txq_wrr);
+	hw->txq_wrr = calloc(hw->max_tx_queues, sizeof(uint32_t));
 	if (!hw->txq_wrr) {
 		free(input_str);
-		return -1;
+		return -ENOMEM;
 	}
 
-	str = strtok(input_str, "|");
+	str = strtok_r(input_str, "|", &saveptr);
 	while (str != NULL && i < hw->max_tx_queues) {
-		w = atoi(str);
-		if (w < 1)
-			w = 1;
-		if (w > 8)
-			w = 8;
+		char *endptr = NULL;
+		unsigned long w;
+
+		errno = 0;
+		w = strtoul(str, &endptr, 10);
+		/*
+		 * strtoul() accepts a leading '-' and wraps it, so reject it
+		 * explicitly. WRR weight is limited to 1..8 (ENETC_TBMR_WRR).
+		 */
+		if (errno != 0 || endptr == str || *endptr != '\0' ||
+		    str[0] == '-' || w < 1 || w > 8) {
+			ENETC_PMD_ERR("Invalid Tx WRR weight value '%s' (expected 1..8)",
+				      str);
+			free(hw->txq_wrr);
+			hw->txq_wrr = NULL;
+			free(input_str);
+			return -EINVAL;
+		}
 		hw->txq_wrr[i++] = ENETC_TBMR_WRR(w);
-		str = strtok(NULL, "|");
+		str = strtok_r(NULL, "|", &saveptr);
 	}
 
 	free(input_str);
@@ -142,12 +174,24 @@ static int parse_txq_wrr(const char *key __rte_unused, const char *value,
 }
 
 static int
+parse_nc(const char *key __rte_unused, const char *value, void *extra_args)
+{
+	struct rte_eth_dev *dev = extra_args;
+	struct enetc_eth_hw *hw =
+		ENETC_DEV_PRIVATE_TO_HW(dev->data->dev_private);
+
+	if (value && atoi(value) == 1)
+		hw->nc_mode = 1;
+
+	return 0;
+}
+
+static int
 enetc4_get_devargs(struct rte_eth_dev *dev, const char *key)
 {
-	struct rte_devargs *devargs;
+	struct rte_devargs *devargs = dev->device->devargs;
 	struct rte_kvargs *kvlist;
 
-	devargs = dev->device->devargs;
 	if (!devargs)
 		return 0;
 
@@ -162,35 +206,35 @@ enetc4_get_devargs(struct rte_eth_dev *dev, const char *key)
 
 	if (!strcmp(key, ENETC4_TXQ_PRIORITIES)) {
 		if (rte_kvargs_process(kvlist, key,
-					parse_txq_prior, (void *)dev) < 0) {
+				       parse_txq_prior, (void *)dev) < 0) {
 			rte_kvargs_free(kvlist);
 			return 0;
 		}
 	}
 	if (!strcmp(key, ENETC4_TXQ_WRR)) {
 		if (rte_kvargs_process(kvlist, key,
-					parse_txq_wrr, (void *)dev) < 0) {
+				       parse_txq_wrr, (void *)dev) < 0) {
 			rte_kvargs_free(kvlist);
 			return 0;
 		}
 	}
 	if (!strcmp(key, NXP_RESERVE_MEMORY)) {
 		if (rte_kvargs_process(kvlist, key,
-					parse_reserve, (void *)dev) < 0) {
+				parse_reserve, (void *)dev) < 0) {
 			rte_kvargs_free(kvlist);
 			return 0;
 		}
 	}
 	if (!strcmp(key, ENETC4_NC_MEMORY)) {
 		if (rte_kvargs_process(kvlist, key,
-					parse_nc, (void *)dev) < 0) {
+				       parse_nc, (void *)dev) < 0) {
 			rte_kvargs_free(kvlist);
 			return 0;
 		}
 	}
-	rte_kvargs_free(kvlist);
 
-	return 1;
+	rte_kvargs_free(kvlist);
+	return 0;
 }
 
 static int
@@ -318,18 +362,14 @@ enetc4_mac_init(struct enetc_eth_hw *hw, struct rte_eth_dev *eth_dev)
 	uint32_t high_mac = 0;
 	uint16_t low_mac = 0;
 	char eth_name[ENETC_ETH_NAMESIZE];
-	uint32_t *mac = (uint32_t *)hw->mac.addr;
 
 	PMD_INIT_FUNC_TRACE();
 
 	/* Enabling Station Interface */
 	enetc4_wr(enetc_hw, ENETC_SIMR, ENETC_SIMR_EN);
 
-	*mac = (uint32_t)enetc4_port_rd(enetc_hw, ENETC4_PSIPMAR0(0));
-	high_mac = (uint32_t)*mac;
-	mac++;
-	*mac = (uint16_t)enetc4_port_rd(enetc_hw, ENETC4_PSIPMAR1(0));
-	low_mac = (uint16_t)*mac;
+	high_mac = (uint32_t)enetc4_port_rd(enetc_hw, ENETC4_PSIPMAR0(0));
+	low_mac = (uint16_t)enetc4_port_rd(enetc_hw, ENETC4_PSIPMAR1(0));
 
 	if ((high_mac | low_mac) == 0) {
 		ENETC_PMD_NOTICE("MAC is not available for this SI, "
@@ -374,11 +414,15 @@ enetc4_dev_infos_get(struct rte_eth_dev *dev,
 		.nb_max = MAX_BD_COUNT,
 		.nb_min = MIN_BD_COUNT,
 		.nb_align = BD_ALIGN,
+		.nb_seg_max = ENETC4_MAX_SEGS,
+		.nb_mtu_seg_max = ENETC4_MAX_SEGS,
 	};
 	dev_info->tx_desc_lim = (struct rte_eth_desc_lim) {
 		.nb_max = MAX_BD_COUNT,
 		.nb_min = MIN_BD_COUNT,
 		.nb_align = BD_ALIGN,
+		.nb_seg_max = ENETC4_MAX_SEGS,
+		.nb_mtu_seg_max = ENETC4_MAX_SEGS,
 	};
 	dev_info->max_rx_queues = hw->max_rx_queues;
 	dev_info->max_tx_queues = hw->max_tx_queues;
@@ -455,6 +499,12 @@ enetc4_alloc_txbdr(uint16_t port_id, struct enetc_bdr *txr, uint16_t nb_desc)
 	 * preserved.  Non-LSO rings are sized exactly as requested.
 	 */
 	ring_desc = txr->lso_enable ? (uint32_t)nb_desc * 2 : (uint32_t)nb_desc;
+	if (ring_desc > MAX_BD_COUNT) {
+		ENETC_PMD_ERR("LSO ring_desc %u > MAX_BD_COUNT %u; "
+			      "reduce nb_desc to <= %u with LSO enabled",
+			      ring_desc, MAX_BD_COUNT, MAX_BD_COUNT / 2);
+		return -EINVAL;
+	}
 
 	size = ring_desc * sizeof(struct enetc_swbd);
 	/* Zero q_swbd so buffer_addr is NULL for all uninitialized slots. */
@@ -510,7 +560,6 @@ enetc4_alloc_txbdr(uint16_t port_id, struct enetc_bdr *txr, uint16_t nb_desc)
 	return 0;
 }
 
-
 static void
 enetc4_free_bdr(struct enetc_bdr *rxr)
 {
@@ -536,7 +585,6 @@ enetc4_free_bdr(struct enetc_bdr *rxr)
 	rte_free(rxr->q_swbd);
 	rxr->q_swbd = NULL;
 }
-
 
 static void
 enetc4_setup_txbdr(struct enetc_hw *hw, struct enetc_bdr *tx_ring)
@@ -575,12 +623,12 @@ enetc4_tx_queue_setup(struct rte_eth_dev *dev,
 		     const struct rte_eth_txconf *tx_conf)
 {
 	int err;
+	uint32_t tx_data;
 	struct enetc_bdr *tx_ring;
 	struct rte_eth_dev_data *data = dev->data;
 	struct enetc_eth_adapter *priv =
 			ENETC_DEV_PRIVATE(data->dev_private);
 	uint64_t tx_offloads;
-	uint32_t tx_data;
 
 	PMD_INIT_FUNC_TRACE();
 	if (nb_desc > MAX_BD_COUNT)
@@ -617,24 +665,30 @@ enetc4_tx_queue_setup(struct rte_eth_dev *dev,
 		}
 		tx_ring->lso_enable = 1;
 		dev->tx_pkt_burst = &enetc_xmit_pkts_lso;
+	} else {
+		struct enetc_eth_hw *hw =
+			ENETC_DEV_PRIVATE_TO_HW(dev->data->dev_private);
+		dev->tx_pkt_burst = hw->nc_mode ? &enetc_xmit_pkts_nc :
+						  &enetc_xmit_pkts_cacheable;
 	}
 
-	/* reset queue */
-	tx_data = enetc4_txbdr_rd(&priv->hw.hw, tx_ring->index,
-			       ENETC_TBMR);
-	tx_data &= ~ENETC_TBMR_EN;
-	enetc4_txbdr_wr(&priv->hw.hw, tx_ring->index,
-			       ENETC_TBMR, tx_data);
 	err = enetc4_alloc_txbdr(data->port_id, tx_ring, nb_desc);
 	if (err)
 		goto fail;
 
+	tx_ring->ndev = dev;
+	/* reset queue */
+	tx_data = enetc4_txbdr_rd(&priv->hw.hw, tx_ring->index, ENETC_TBMR);
+	tx_data &= ~ENETC_TBMR_EN;
+	enetc4_txbdr_wr(&priv->hw.hw, tx_ring->index, ENETC_TBMR, tx_data);
 	enetc4_setup_txbdr(&priv->hw.hw, tx_ring);
 	data->tx_queues[queue_idx] = tx_ring;
 	tx_ring->tx_deferred_start = tx_conf->tx_deferred_start;
-
 	if (!tx_conf->tx_deferred_start) {
-		tx_data = ENETC_TBMR_EN;
+		/* Clear scheduler bits before applying fresh devarg values. */
+		tx_data &= ~(ENETC_TBMR_PRIO_MASK | ENETC_TBMR_WRR_MASK);
+		tx_data |= ENETC_TBMR_EN;
+		/* apply TX queue priority if configured */
 		if (priv->hw.txq_prior)
 			tx_data |= priv->hw.txq_prior[tx_ring->index];
 		if (priv->hw.txq_wrr)
@@ -715,6 +769,12 @@ enetc4_alloc_rxbdr(uint16_t port_id, struct enetc_bdr *rxr,
 	 * each, so allocate 2 * nb_desc slots. Non-RSC rings use 16B slots.
 	 */
 	ring_desc = rxr->rsc_enable ? (uint32_t)nb_desc * 2 : (uint32_t)nb_desc;
+	if (ring_desc > MAX_BD_COUNT) {
+		ENETC_PMD_ERR("RSC ring_desc %u > MAX_BD_COUNT %u; "
+			      "reduce nb_desc to <= %u with RSC enabled",
+			      ring_desc, MAX_BD_COUNT, MAX_BD_COUNT / 2);
+		return -EINVAL;
+	}
 
 	size = ring_desc * sizeof(struct enetc_swbd);
 	/* Zero q_swbd so buffer_addr is NULL for all uninitialized slots. */
@@ -763,7 +823,6 @@ enetc4_alloc_rxbdr(uint16_t port_id, struct enetc_bdr *rxr,
 		}
 		rxr->bd_base_p = 0;
 	}
-
 	rxr->bd_count = ring_desc;
 	rxr->next_to_clean = 0;
 	rxr->next_to_use = 0;
@@ -831,12 +890,12 @@ enetc4_rx_queue_setup(struct rte_eth_dev *dev,
 		     struct rte_mempool *mb_pool)
 {
 	int err = 0;
+	uint32_t rx_enable;
 	struct enetc_bdr *rx_ring;
 	struct rte_eth_dev_data *data =  dev->data;
 	struct enetc_eth_adapter *adapter =
 			ENETC_DEV_PRIVATE(data->dev_private);
 	uint64_t rx_offloads = data->dev_conf.rxmode.offloads;
-	uint32_t rx_enable;
 	uint32_t rsc_size;
 	bool keep_crc;
 	bool rsc_enable;
@@ -871,20 +930,39 @@ enetc4_rx_queue_setup(struct rte_eth_dev *dev,
 			rte_free(rx_ring);
 			return -EINVAL;
 		}
+		if (adapter->hw.nc_mode) {
+			ENETC_PMD_ERR("RSC (LRO) is incompatible with nc=1 (non-cacheable mode)");
+			rte_free(rx_ring);
+			return -EINVAL;
+		}
+		if (!(rx_offloads & RTE_ETH_RX_OFFLOAD_SCATTER)) {
+			ENETC_PMD_ERR("RSC (LRO) requires RTE_ETH_RX_OFFLOAD_SCATTER");
+			rte_free(rx_ring);
+			return -EINVAL;
+		}
 		rx_ring->rsc_enable = 1;
-		dev->rx_pkt_burst = &enetc_recv_pkts_rsc;
 	}
 
-	/* reset queue */
-	rx_enable = enetc4_rxbdr_rd(&adapter->hw.hw, rx_ring->index,
-			       ENETC_RBMR);
-	rx_enable &= ~ENETC_RBMR_EN;
-	enetc4_rxbdr_wr(&adapter->hw.hw, rx_ring->index,
-			       ENETC_RBMR, rx_enable);
+	data->lro = rsc_enable;
+	data->scattered_rx = rsc_enable;
+
 	err = enetc4_alloc_rxbdr(data->port_id, rx_ring, nb_rx_desc);
 	if (err)
 		goto fail;
 
+	if (rsc_enable) {
+		dev->rx_pkt_burst = &enetc_recv_pkts_rsc;
+	} else {
+		dev->rx_pkt_burst = adapter->hw.nc_mode ?
+				    &enetc_recv_pkts_nc :
+				    &enetc_recv_pkts_cacheable;
+	}
+
+	rx_ring->ndev = dev;
+	/* reset queue */
+	rx_enable = enetc4_rxbdr_rd(&adapter->hw.hw, rx_ring->index, ENETC_RBMR);
+	rx_enable &= ~ENETC_RBMR_EN;
+	enetc4_rxbdr_wr(&adapter->hw.hw, rx_ring->index, ENETC_RBMR, rx_enable);
 	enetc4_setup_rxbdr(&adapter->hw.hw, rx_ring, mb_pool);
 	data->rx_queues[rx_queue_id] = rx_ring;
 	rx_ring->rx_deferred_start = rx_conf->rx_deferred_start;
@@ -901,7 +979,7 @@ enetc4_rx_queue_setup(struct rte_eth_dev *dev,
 		 * above), ICEN = 1 (its timer doubles as the RSC flush timer),
 		 * and RBaRSCR[EN] with CT for timestamped segments. SIZE caps
 		 * the coalesced frame; honor rxmode.max_lro_pkt_size clamped to
-		 * the HW max, falling back to the HW max when unset.
+		 * the HW max.
 		 */
 		rx_enable |= ENETC4_RBMR_BDS;
 
@@ -917,7 +995,7 @@ enetc4_rx_queue_setup(struct rte_eth_dev *dev,
 			       rx_enable);
 
 		rsc_size = data->dev_conf.rxmode.max_lro_pkt_size;
-		if (rsc_size == 0 || rsc_size > ENETC4_RSC_MAX_FRAME)
+		if (rsc_size > ENETC4_RSC_MAX_FRAME)
 			rsc_size = ENETC4_RSC_MAX_FRAME;
 
 		/*
@@ -940,12 +1018,20 @@ enetc4_rx_queue_setup(struct rte_eth_dev *dev,
 	if (!rx_conf->rx_deferred_start) {
 		/* Enable ring; apply congestion mode if TX PAUSE is already active. */
 		rx_enable |= ENETC_RBMR_EN;
-		if (adapter->hw.tx_pause_active)
+		/* vsi_lock serializes RBMR RMW with enetc4_vf_set_congestion_mode().
+		 * Only VF has that interrupt-driven path; PF skips the lock.
+		 */
+		if (adapter->hw.device_id == ENETC4_DEV_ID_VF)
+			pthread_mutex_lock(&adapter->hw.vsi_lock);
+		if (rte_atomic_load_explicit(&adapter->hw.tx_pause_active,
+					     rte_memory_order_relaxed))
 			rx_enable |= ENETC_RBMR_CM;
 		else
 			rx_enable &= ~(uint32_t)ENETC_RBMR_CM;
 		enetc4_rxbdr_wr(&adapter->hw.hw, rx_ring->index, ENETC_RBMR,
 			       rx_enable);
+		if (adapter->hw.device_id == ENETC4_DEV_ID_VF)
+			pthread_mutex_unlock(&adapter->hw.vsi_lock);
 		dev->data->rx_queue_state[rx_ring->index] =
 			       RTE_ETH_QUEUE_STATE_STARTED;
 	} else {
@@ -1073,6 +1159,7 @@ enetc4_dev_close(struct rte_eth_dev *dev)
 		    dev->data->dev_conf.intr_conf.rxq != 0)
 			enetc4_vf_dev_intr(dev, false);
 		ret = enetc4_vf_dev_stop(dev);
+		pthread_mutex_destroy(&hw->vsi_lock);
 	} else {
 		ret = enetc4_dev_stop(dev);
 	}
@@ -1095,9 +1182,9 @@ enetc4_dev_close(struct rte_eth_dev *dev)
 		dev->data->tx_queues[i] = NULL;
 	}
 	dev->data->nb_tx_queues = 0;
-	rte_free(hw->txq_prior);
+	free(hw->txq_prior);
 	hw->txq_prior = NULL;
-	rte_free(hw->txq_wrr);
+	free(hw->txq_wrr);
 	hw->txq_wrr = NULL;
 	if (hw->reserve) {
 		dpaax_release_reserve_memory(&hw->ctx, &hw->alloc);
@@ -1120,6 +1207,12 @@ enetc4_vlan_pvid_set(struct rte_eth_dev *dev, uint16_t vlan_id, int on)
 	uint32_t psivlanr, psicfgr0;
 
 	PMD_INIT_FUNC_TRACE();
+
+	if (vlan_id > RTE_ETHER_MAX_VLAN_ID) {
+		ENETC_PMD_ERR("Invalid vlan_id = %u > %d", vlan_id,
+			      RTE_ETHER_MAX_VLAN_ID);
+		return -EINVAL;
+	}
 
 	psicfgr0 = enetc4_port_rd(enetc_hw, ENETC4_PSICFGR0(0));
 
@@ -1203,12 +1296,17 @@ enetc4_dev_configure(struct rte_eth_dev *dev)
 
 	PMD_INIT_FUNC_TRACE();
 
-	max_len = dev->data->dev_conf.rxmode.mtu + RTE_ETHER_HDR_LEN +
-		  RTE_ETHER_CRC_LEN;
-	enetc4_port_wr(enetc_hw, ENETC4_PM_MAXFRM(0), ENETC_SET_MAXFRM(max_len));
+	/* Port-level register writes are PF-only; skip for VF devices */
+	if (hw->device_id != ENETC4_DEV_ID_VF) {
+		max_len = dev->data->dev_conf.rxmode.mtu + RTE_ETHER_HDR_LEN +
+			  RTE_ETHER_CRC_LEN;
+		enetc4_port_wr(enetc_hw, ENETC4_PM_MAXFRM(0),
+			       ENETC_SET_MAXFRM(max_len));
 
-	val = ENETC4_MAC_MAXFRM_SIZE | SDU_TYPE_MPDU;
-	enetc4_port_wr(enetc_hw, ENETC4_PTCTMSDUR(0), val | SDU_TYPE_MPDU);
+		val = ENETC4_MAC_MAXFRM_SIZE | SDU_TYPE_MPDU;
+		enetc4_port_wr(enetc_hw, ENETC4_PTCTMSDUR(0),
+			       val | SDU_TYPE_MPDU);
+	}
 
 	/* Rx offloads which are enabled by default */
 	if (dev_rx_offloads_sup & ~rx_offloads) {
@@ -1230,7 +1328,8 @@ enetc4_dev_configure(struct rte_eth_dev *dev)
 	if (rx_offloads & (RTE_ETH_RX_OFFLOAD_UDP_CKSUM | RTE_ETH_RX_OFFLOAD_TCP_CKSUM))
 		checksum &= ~L4_CKSUM;
 
-	enetc4_port_wr(enetc_hw, ENETC4_PARCSCR, checksum);
+	if (hw->device_id != ENETC4_DEV_ID_VF)
+		enetc4_port_wr(enetc_hw, ENETC4_PARCSCR, checksum);
 
 	if (hw->device_id == ENETC4_DEV_ID_VF) {
 		if (dev->data->dev_conf.intr_conf.lsc != 0 ||
@@ -1246,7 +1345,7 @@ enetc4_dev_configure(struct rte_eth_dev *dev)
 		enetc4_rxbdr_wr(enetc_hw, i, ENETC_RBMR, ENETC_BMR_RESET);
 
 	for (i = 0; i < dev->data->nb_tx_queues; i++)
-		enetc4_rxbdr_wr(enetc_hw, i, ENETC_TBMR, ENETC_BMR_RESET);
+		enetc4_txbdr_wr(enetc_hw, i, ENETC_TBMR, ENETC_BMR_RESET);
 
 	hw->reserve = 0;
 	hw->nc_mode = 0;
@@ -1379,16 +1478,21 @@ enetc4_rx_queue_start(struct rte_eth_dev *dev, uint16_t qidx)
 	PMD_INIT_FUNC_TRACE();
 	rx_ring = dev->data->rx_queues[qidx];
 	if (dev->data->rx_queue_state[qidx] == RTE_ETH_QUEUE_STATE_STOPPED) {
+		if (priv->hw.device_id == ENETC4_DEV_ID_VF)
+			pthread_mutex_lock(&priv->hw.vsi_lock);
 		rx_data = enetc4_rxbdr_rd(&priv->hw.hw, rx_ring->index,
 					 ENETC_RBMR);
 		rx_data |= ENETC_RBMR_EN;
 		/* Restore congestion mode if TX PAUSE is active. */
-		if (priv->hw.tx_pause_active)
+		if (rte_atomic_load_explicit(&priv->hw.tx_pause_active,
+					     rte_memory_order_relaxed))
 			rx_data |= ENETC_RBMR_CM;
 		else
 			rx_data &= ~(uint32_t)ENETC_RBMR_CM;
 		enetc4_rxbdr_wr(&priv->hw.hw, rx_ring->index, ENETC_RBMR,
 			       rx_data);
+		if (priv->hw.device_id == ENETC4_DEV_ID_VF)
+			pthread_mutex_unlock(&priv->hw.vsi_lock);
 		dev->data->rx_queue_state[qidx] = RTE_ETH_QUEUE_STATE_STARTED;
 	}
 
@@ -1406,11 +1510,15 @@ enetc4_rx_queue_stop(struct rte_eth_dev *dev, uint16_t qidx)
 	PMD_INIT_FUNC_TRACE();
 	rx_ring = dev->data->rx_queues[qidx];
 	if (dev->data->rx_queue_state[qidx] == RTE_ETH_QUEUE_STATE_STARTED) {
+		if (priv->hw.device_id == ENETC4_DEV_ID_VF)
+			pthread_mutex_lock(&priv->hw.vsi_lock);
 		rx_data = enetc4_rxbdr_rd(&priv->hw.hw, rx_ring->index,
 					 ENETC_RBMR);
 		rx_data = rx_data & (~ENETC_RBMR_EN);
 		enetc4_rxbdr_wr(&priv->hw.hw, rx_ring->index, ENETC_RBMR,
 			       rx_data);
+		if (priv->hw.device_id == ENETC4_DEV_ID_VF)
+			pthread_mutex_unlock(&priv->hw.vsi_lock);
 		dev->data->rx_queue_state[qidx] = RTE_ETH_QUEUE_STATE_STOPPED;
 	}
 
@@ -1475,7 +1583,8 @@ enetc4_rxq_info_get(struct rte_eth_dev *dev, uint16_t queue_id,
 
 	qinfo->mp = rxq->mb_pool;
 	qinfo->scattered_rx = dev->data->scattered_rx;
-	qinfo->nb_desc = rxq->bd_count;
+	/* RSC rings use 2 slots per descriptor; report the requested count. */
+	qinfo->nb_desc = rxq->rsc_enable ? rxq->bd_count / 2 : rxq->bd_count;
 	qinfo->conf.rx_free_thresh = 0;
 	qinfo->conf.rx_deferred_start = rxq->rx_deferred_start;
 	qinfo->conf.rx_drop_en = 0;
@@ -1487,7 +1596,8 @@ enetc4_txq_info_get(struct rte_eth_dev *dev, uint16_t queue_id,
 {
 	struct enetc_bdr *txq = dev->data->tx_queues[queue_id];
 
-	qinfo->nb_desc = txq->bd_count;
+	/* LSO rings use 2 slots per descriptor; report the requested count. */
+	qinfo->nb_desc = txq->lso_enable ? txq->bd_count / 2 : txq->bd_count;
 	qinfo->conf.tx_thresh.pthresh = 0;
 	qinfo->conf.tx_thresh.hthresh = 0;
 	qinfo->conf.tx_thresh.wthresh = 0;
@@ -1582,7 +1692,7 @@ enetc4_get_regs(struct rte_eth_dev *dev, struct rte_dev_reg_info *regs)
 		}
 	}
 
-	regs->version = hw->device_id << 16 | hw->revision_id;
+	regs->version = (uint32_t)hw->device_id << 16 | hw->revision_id;
 
 	return 0;
 }
@@ -1635,7 +1745,6 @@ enetc4_dev_hw_init(struct rte_eth_dev *eth_dev)
 		ENETC_DEV_PRIVATE_TO_HW(eth_dev->data->dev_private);
 	struct rte_pci_device *pci_dev = RTE_ETH_DEV_TO_PCI(eth_dev);
 
-	/* Default: cacheable hugepage BD memory with SW cache maintenance ops. */
 	eth_dev->rx_pkt_burst = &enetc_recv_pkts_cacheable;
 	eth_dev->tx_pkt_burst = &enetc_xmit_pkts_cacheable;
 
@@ -1670,12 +1779,46 @@ enetc4_dev_init(struct rte_eth_dev *eth_dev)
 	struct enetc_hw *enetc_hw = &hw->hw;
 
 	PMD_INIT_FUNC_TRACE();
+
 	eth_dev->dev_ops = &enetc4_ops;
+
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
+		/*
+		 * Secondary process: dev_ops is set above, but the fast-path
+		 * burst pointers must also be set here or
+		 * rte_eth_rx_burst()/rte_eth_tx_burst() would dereference NULL.
+		 * hw->nc_mode lives in the shared dev_private and has already
+		 * been set by the primary, so honour it to match the base BD
+		 * ring layout. The RSC (LRO) and LSO (TSO) bursts use doubled
+		 * 32B descriptor rings that the primary selects only at queue
+		 * setup; the secondary cannot observe that choice, so it always
+		 * uses the base (nc or cacheable) burst. Running the Rx/Tx
+		 * datapath from a secondary is therefore not supported when LRO
+		 * or TSO is enabled (see the ENETC4 NIC guide).
+		 */
+		if (hw->nc_mode) {
+			eth_dev->rx_pkt_burst = &enetc_recv_pkts_nc;
+			eth_dev->tx_pkt_burst = &enetc_xmit_pkts_nc;
+		} else {
+			eth_dev->rx_pkt_burst = &enetc_recv_pkts_cacheable;
+			eth_dev->tx_pkt_burst = &enetc_xmit_pkts_cacheable;
+		}
+		return 0;
+	}
 	enetc4_dev_hw_init(eth_dev);
 
 	si_cap = enetc_rd(enetc_hw, ENETC_SICAPR0);
 	hw->max_tx_queues = si_cap & ENETC_SICAPR0_BDR_MASK;
 	hw->max_rx_queues = (si_cap >> 16) & ENETC_SICAPR0_BDR_MASK;
+
+	hw->nc_mode = 0;
+	enetc4_get_devargs(eth_dev, ENETC4_TXQ_PRIORITIES);
+	enetc4_get_devargs(eth_dev, ENETC4_NC_MEMORY);
+	if (hw->nc_mode) {
+		eth_dev->rx_pkt_burst = &enetc_recv_pkts_nc;
+		eth_dev->tx_pkt_burst = &enetc_xmit_pkts_nc;
+		ENETC_PMD_LOG(INFO, "nc=1: using non-cacheable BD ops (_nc)");
+	}
 
 	ENETC_PMD_DEBUG("Max RX queues = %d Max TX queues = %d",
 			hw->max_rx_queues, hw->max_tx_queues);

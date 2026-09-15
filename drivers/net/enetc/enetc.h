@@ -5,6 +5,8 @@
 #ifndef _ENETC_H_
 #define _ENETC_H_
 
+#include <pthread.h>
+#include <rte_stdatomic.h>
 #include <rte_time.h>
 #include <ethdev_pci.h>
 
@@ -29,8 +31,8 @@
 #define MIN_BD_COUNT   32
 /* BD ALIGN */
 #define BD_ALIGN       8
-/* Max segs per packet */
-#define ENETC4_MAX_SEGS      63
+/* Max segments per ENETC4 TX packet (scatter-gather) */
+#define ENETC4_MAX_SEGS	63
 
 /* minimum frame size supported */
 #define ENETC_MAC_MINFRM_SIZE	68
@@ -51,6 +53,9 @@
 
 /* size for marking hugepage non-cacheable */
 #define SIZE_2MB	0x200000
+
+#define ENETC4_TXQ_PRIORITIES	"enetc4_txq_prior"
+#define ENETC4_TXQ_WRR		"enetc4_txq_wrr"
 
 #define ENETC_TXBD(BDR, i) (&(((struct enetc_tx_bd *)((BDR).bd_base))[i]))
 #define ENETC_RXBD(BDR, i) (&(((union enetc_rx_bd *)((BDR).bd_base))[i]))
@@ -93,8 +98,10 @@ struct enetc_bdr {
 		void *tcisr; /* Tx */
 		int next_to_alloc; /* Rx */
 	};
-
 	struct rte_mempool *mb_pool;   /* mbuf pool to populate RX ring. */
+	/* Partial scatter-gather chain persisted across burst calls. */
+	struct rte_mbuf *pkt_first_seg; /* first segment of in-progress frame */
+	struct rte_mbuf *pkt_last_seg;  /* last segment linked so far */
 	struct rte_eth_dev *ndev;
 	union {
 		const struct rte_memzone *mz;
@@ -134,20 +141,28 @@ struct enetc_eth_hw {
 	uint32_t num_rss;
 	uint32_t max_rx_queues;
 	uint32_t max_tx_queues;
-	uint32_t *txq_prior;
-	uint32_t *txq_wrr;    /* TBaMR[WRR] pre-shifted value per ring (bits [6:4]) */
+	uint32_t vsi_timeout; /* VSI-PSI message wait timeout (iterations) */
+	uint32_t vsi_delay;   /* VSI-PSI message wait delay (us) */
+	uint32_t *txq_prior;  /* per-queue TX priority (TBMR priority bits) */
+	uint32_t *txq_wrr;    /* per-queue TX WRR weight pre-shifted for TBMR[WRR] */
 	uint32_t max_queue_size;
 	uint8_t reserve;
-	uint8_t nc_mode; /* 1 = non-cacheable BD memory (mark_ncache path) */
-	uint8_t rxq_intr_en;
+	uint8_t nc_mode;      /* 1 = non-cacheable BD memory, use _nc ops */
+	uint8_t rxq_intr_en;  /* 1 = per-queue Rx MSI-X interrupts enabled */
 	/* 1 = legacy PF-to-VF link message layout (4-bit speed / 4-bit cookie),
 	 * for PF kernel versions before 6.18.37. Set via vf_link_legacy devarg.
 	 */
 	uint8_t vf_link_legacy;
+	/* serializes all VSI-PSI mailbox transactions and RBMR read-modify-write
+	 * sequences so that set_congestion_mode() and rx_queue_start/stop()
+	 * cannot race on the same RBMR register.
+	 */
+	pthread_mutex_t vsi_lock;
 	/* 1 = TX PAUSE negotiated on port; VF RX rings must have RBMR_CM set.
 	 * Updated from the PF-to-VF link status mailbox message (BIT(1)).
+	 * Always accessed under vsi_lock, so relaxed ordering suffices.
 	 */
-	uint8_t tx_pause_active;
+	RTE_ATOMIC(uint8_t)tx_pause_active;
 	struct dpaax_usmem_alloc alloc;
 	struct dpaax_usmem_ctx ctx;
 	/* Baseline snapshot for VF stats reset (software delta approach). */
@@ -263,17 +278,15 @@ enum speed {
 	ENETC_SPEED_1000 = 0x5,
 	ENETC_SPEED_2500 = 0x6,
 	ENETC_SPEED_5000 = 0x7,
-	/* Base speed class code used by the >5Gbps formula below */
 	/* Do not add enumeration values for any speed greater than
 	 * 5Gbps. For any speed greater than 5Gbps, its speed class
 	 * code should follow the formula below.
 	 *
 	 * SPEED = (link_speed - 5000) / 1000 + ENETC_SPEED_5000
 	 *
-	 * The unit of link_speed should be Mbps, the max SPEED
-	 * should <= ENETC_SPEED_MAX.
+	 * The unit of link_speed should be Mbps. The resulting SPEED
+	 * must fit in the 8-bit speed code field (0x0 to 0xff).
 	 */
-	ENETC_SPEED_MAX = 0xff,
 };
 
 /* Legacy speed class codes for backward compatibility with an older kernel PF
@@ -409,24 +422,39 @@ int enetc4_vf_dev_intr(struct rte_eth_dev *eth_dev, bool enable);
  */
 uint16_t enetc_xmit_pkts(void *txq, struct rte_mbuf **tx_pkts,
 		uint16_t nb_pkts);
-uint16_t enetc_xmit_pkts_cacheable(void *txq, struct rte_mbuf **tx_pkts,
+uint16_t enetc_xmit_pkts_nc(void *txq, struct rte_mbuf **tx_pkts,
 		uint16_t nb_pkts);
 uint16_t enetc_xmit_pkts_lso(void *txq, struct rte_mbuf **tx_pkts,
 		uint16_t nb_pkts);
-
 uint16_t enetc_recv_pkts(void *rxq, struct rte_mbuf **rx_pkts,
 		uint16_t nb_pkts);
-uint16_t enetc_recv_pkts_cacheable(void *rxq, struct rte_mbuf **rx_pkts,
+uint16_t enetc_recv_pkts_nc(void *rxq, struct rte_mbuf **rx_pkts,
 		uint16_t nb_pkts);
 uint16_t enetc_recv_pkts_rsc(void *rxq, struct rte_mbuf **rx_pkts,
 		uint16_t nb_pkts);
-uint16_t enetc_xmit_pkts_nc(void *txq, struct rte_mbuf **tx_pkts,
+uint16_t enetc_xmit_pkts_cacheable(void *txq, struct rte_mbuf **tx_pkts,
 		uint16_t nb_pkts);
-uint16_t enetc_recv_pkts_nc(void *rxq, struct rte_mbuf **rx_pkts,
+uint16_t enetc_recv_pkts_cacheable(void *rxq, struct rte_mbuf **rx_pkts,
 		uint16_t nb_pkts);
 
 int enetc_refill_rx_ring(struct enetc_bdr *rx_ring, const int buff_cnt);
 int enetc_refill_rx_ring_rsc(struct enetc_bdr *rx_ring, const int buff_cnt);
+
+/*
+ * Cache-maintenance constants for cacheable BD ring mode.
+ *
+ * BD = 16 bytes, cache line = 64 bytes => 4 BDs per cache line.
+ * Every dcbf in enetc_refill_rx_ring() flushes a full 64-byte cache line.
+ * To ensure each dcbf covers only fully-written BDs the caller
+ * must pass a count rounded DOWN to a multiple of ENETC_BD_PER_CL so that
+ * the last partial group is left in cache to be completed and flushed in
+ * the next call.
+ */
+#define ENETC_BD_PER_CL		(RTE_CACHE_LINE_SIZE / sizeof(union enetc_rx_bd))
+#define ENETC_BD_PER_CL_MASK	(ENETC_BD_PER_CL - 1)
+/* Round n DOWN to the nearest multiple of ENETC_BD_PER_CL. */
+#define ENETC_BD_ALIGN_DOWN(n)	((n) & ~(unsigned int)ENETC_BD_PER_CL_MASK)
+
 void enetc4_dev_hw_init(struct rte_eth_dev *eth_dev);
 void enetc_print_ethaddr(const char *name, const struct rte_ether_addr *eth_addr);
 
@@ -439,35 +467,9 @@ enetc_bd_unused(struct enetc_bdr *bdr)
 	return bdr->bd_count + bdr->next_to_clean - bdr->next_to_use - 1;
 }
 
-/*
- * Number of 16-byte BDs that fit in one 64-byte cache line.
- * Must be a power of 2 so the alignment mask check works.
- *
- * CACHE COHERENCY RULE (non-coherent i.MX95):
- * Every dcbf in enetc_refill_rx_ring() flushes a full 64-byte cache line.
- * If next_to_use is not cache-line aligned that flush also covers adjacent
- * HW-owned BDs in the same line, writing stale lstatus=0 over HW-written
- * lstatus=R and stalling the ring.  All callers that advance next_to_use
- * must pass a count rounded DOWN to a multiple of ENETC_BD_PER_CL so that
- * next_to_use always stays cache-line (4-BD) aligned.  The 1-3 leftover
- * slots are folded into the next refill batch.
- */
-#define ENETC_BD_PER_CL		(RTE_CACHE_LINE_SIZE / sizeof(union enetc_rx_bd))
-#define ENETC_BD_PER_CL_MASK	(ENETC_BD_PER_CL - 1)
-/* Round n DOWN to the nearest multiple of ENETC_BD_PER_CL. */
-#define ENETC_BD_ALIGN_DOWN(n)	((n) & ~(unsigned int)ENETC_BD_PER_CL_MASK)
-
-/* Per-ring Tx BDR registers dumped by .get_reg (shared by PF and VF) */
-static const uint32_t enetc4_txbdr_regs[] = {
-	ENETC_TBMR, ENETC_TBSR, ENETC_TBBAR0, ENETC_TBBAR1,
-	ENETC_TBCIR, ENETC_TBLENR,
-};
-
-/* Per-ring Rx BDR registers dumped by .get_reg (shared by PF and VF) */
-static const uint32_t enetc4_rxbdr_regs[] = {
-	ENETC_RBMR, ENETC_RBSR, ENETC_RBBSR, ENETC_RBCIR,
-	ENETC_RBBAR0, ENETC_RBBAR1, ENETC_RBPIR, ENETC_RBLENR,
-};
+/* Per-ring BDR registers dumped by .get_reg (shared by PF and VF) */
+extern const uint32_t enetc4_txbdr_regs[6];
+extern const uint32_t enetc4_rxbdr_regs[8];
 
 /* CBDR prototypes */
 int enetc4_setup_cbdr(struct rte_eth_dev *dev, struct enetc_hw *hw,

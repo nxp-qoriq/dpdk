@@ -95,8 +95,7 @@ enetc_supported_ptypes_get(struct rte_eth_dev *dev __rte_unused,
 		RTE_PTYPE_L4_UDP,
 		RTE_PTYPE_L4_SCTP,
 		RTE_PTYPE_L4_ICMP,
-		RTE_PTYPE_TUNNEL_ESP,
-		RTE_PTYPE_UNKNOWN
+		RTE_PTYPE_TUNNEL_ESP
 	};
 
 	*no_of_elements = RTE_DIM(ptypes);
@@ -202,8 +201,8 @@ enetc_hardware_init(struct enetc_eth_hw *hw)
 		high_mac = *(uint32_t *)hw->mac.addr;
 		low_mac = *(uint16_t *)(hw->mac.addr + 4);
 		if (hw->device_id == ENETC_DEV_ID_VF) {
-			enetc_port_wr(enetc_hw, ENETC_SIPMAR0, high_mac);
-			enetc_port_wr(enetc_hw, ENETC_SIPMAR1, low_mac);
+			enetc_wr(enetc_hw, ENETC_SIPMAR0, high_mac);
+			enetc_wr(enetc_hw, ENETC_SIPMAR1, low_mac);
 		} else {
 			enetc_port_wr(enetc_hw, ENETC_PSIPMAR0(0), high_mac);
 			enetc_port_wr(enetc_hw, ENETC_PSIPMAR1(0), low_mac);
@@ -437,7 +436,7 @@ enetc_setup_rxbdr(struct enetc_hw *hw, struct enetc_bdr *rx_ring,
 	rx_ring->mb_pool = mb_pool;
 	rx_ring->rcir = (void *)((size_t)hw->reg +
 			ENETC_BDR(RX, idx, ENETC_RBCIR));
-	enetc_refill_rx_ring(rx_ring, ENETC_BD_ALIGN_DOWN(enetc_bd_unused(rx_ring)));
+	enetc_refill_rx_ring(rx_ring, (enetc_bd_unused(rx_ring)));
 	buf_size = (uint16_t)(rte_pktmbuf_data_room_size(rx_ring->mb_pool) -
 		   RTE_PKTMBUF_HEADROOM);
 	enetc_rxbdr_wr(hw, idx, ENETC_RBBSR, buf_size);
