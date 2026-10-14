@@ -1731,10 +1731,12 @@ dpaa2_sec_dump(struct rte_crypto_op *op, FILE *f)
 		(sess->dir == DIR_ENC) ? "DIR_ENC" : "DIR_DEC",
 		sess->cipher_alg, sess->auth_alg, sess->aead_alg,
 		sess->cipher_key.length);
-		rte_hexdump(f, "cipher key", sess->cipher_key.data,
-				sess->cipher_key.length);
-		rte_hexdump(f, "auth key", sess->auth_key.data,
-				sess->auth_key.length);
+#ifdef RTE_CRYPTO_DPAAX_SEC_ERR_DUMP_KEYS
+	rte_hexdump(f, "cipher key", sess->cipher_key.data,
+			sess->cipher_key.length);
+	rte_hexdump(f, "auth key", sess->auth_key.data,
+			sess->auth_key.length);
+#endif
 	fprintf(f, "\tAuth key len:\t%zd\n\tIV len:\t\t%d\n\tIV offset:\t%d\n"
 		"\tdigest length:\t%d\n\tstatus:\t\t%d\n\taead auth only"
 		" len:\t%d\n\taead cipher text:\t%d\n",

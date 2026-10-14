@@ -693,10 +693,12 @@ dpaa_sec_dump(struct dpaa_sec_op_ctx *ctx, struct dpaa_sec_qp *qp, FILE *f)
 		sess->cipher_alg, sess->auth_alg, sess->aead_alg,
 		(uint64_t)sess->cipher_key.length, sess->cipher_key.alg,
 		sess->cipher_key.algmode);
-		rte_hexdump(f, "cipher key", sess->cipher_key.data,
-				sess->cipher_key.length);
-		rte_hexdump(f, "auth key", sess->auth_key.data,
-				sess->auth_key.length);
+#ifdef RTE_CRYPTO_DPAAX_SEC_ERR_DUMP_KEYS
+	rte_hexdump(f, "cipher key", sess->cipher_key.data,
+			sess->cipher_key.length);
+	rte_hexdump(f, "auth key", sess->auth_key.data,
+			sess->auth_key.length);
+#endif
 	fprintf(f, "\tAuth key len:\t%"PRIu64"\n\tAuth alg:\t%d\n"
 		"\tAuth algmode:\t%d\n\tIV len:\t\t%d\n\tIV offset:\t%d\n"
 		"\tdigest length:\t%d\n\tauth only len:\t\t%d\n"
