@@ -4468,11 +4468,11 @@ dpaa2_sec_get_devargs(struct rte_cryptodev *cryptodev, const char *key)
 		return;
 
 env_set:
-	env = getenv(DRIVER_STRICT_ORDER);
+	env = secure_getenv(DRIVER_STRICT_ORDER);
 	if (env)
 		internals->en_loose_ordered = !atoi(env);
 
-	env = getenv(DRIVER_DUMP_MODE);
+	env = secure_getenv(DRIVER_DUMP_MODE);
 	if (env) {
 		dpaa2_sec_dp_dump = atoi(env);
 		if (dpaa2_sec_dp_dump > DPAA2_SEC_DP_FULL_DUMP)

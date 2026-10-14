@@ -3777,9 +3777,14 @@ static void
 dpaa_sec_get_devargs(struct rte_devargs *devargs, const char *key)
 {
 	struct rte_kvargs *kvlist;
+	char *env;
 
-	if (!devargs)
+	if (!devargs) {
+		env = secure_getenv(key);
+		if (env)
+			check_devargs_handler(key, env, NULL);
 		return;
+	}
 
 	kvlist = rte_kvargs_parse(devargs->args, NULL);
 	if (!kvlist)
