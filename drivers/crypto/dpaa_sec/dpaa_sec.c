@@ -220,6 +220,14 @@ dpaa_sec_init_tx(struct qman_fq *fq, uint32_t fqid)
 	return ret;
 }
 
+static inline int
+dpaa_sec_iv_offset_valid(uint16_t offset)
+{
+	return offset >= sizeof(struct rte_crypto_op) +
+			sizeof(struct rte_crypto_sym_op) &&
+			offset <= UINT16_MAX - sizeof(uint32_t);
+}
+
 static inline int is_aead(dpaa_sec_session *ses)
 {
 	return ((ses->cipher_alg == 0) &&
@@ -2190,6 +2198,11 @@ dpaa_sec_cipher_init(struct rte_cryptodev *dev __rte_unused,
 {
 	session->ctxt = DPAA_SEC_CIPHER;
 	session->cipher_alg = xform->cipher.algo;
+	if (!dpaa_sec_iv_offset_valid(xform->cipher.iv.offset)) {
+		DPAA_SEC_ERR("Invalid cipher IV offset %u",
+			     xform->cipher.iv.offset);
+		return -EINVAL;
+	}
 	session->iv.length = xform->cipher.iv.length;
 	session->iv.offset = xform->cipher.iv.offset;
 	session->cipher_key.data = rte_zmalloc(NULL, xform->cipher.key.length,
@@ -2259,6 +2272,11 @@ dpaa_sec_auth_init(struct rte_cryptodev *dev __rte_unused,
 	}
 	session->digest_length = xform->auth.digest_length;
 	if (session->cipher_alg == RTE_CRYPTO_CIPHER_NULL) {
+		if (!dpaa_sec_iv_offset_valid(xform->auth.iv.offset)) {
+			DPAA_SEC_ERR("Invalid auth IV offset %u",
+				     xform->auth.iv.offset);
+			return -EINVAL;
+		}
 		session->iv.offset = xform->auth.iv.offset;
 		session->iv.length = xform->auth.iv.length;
 	}
@@ -2360,6 +2378,11 @@ dpaa_sec_chain_init(struct rte_cryptodev *dev __rte_unused,
 	}
 
 	/* Set IV parameters */
+	if (!dpaa_sec_iv_offset_valid(cipher_xform->iv.offset)) {
+		DPAA_SEC_ERR("Invalid cipher IV offset %u",
+			     cipher_xform->iv.offset);
+		return -EINVAL;
+	}
 	session->iv.offset = cipher_xform->iv.offset;
 	session->iv.length = cipher_xform->iv.length;
 
@@ -2463,6 +2486,11 @@ dpaa_sec_aead_init(struct rte_cryptodev *dev __rte_unused,
 {
 	session->aead_alg = xform->aead.algo;
 	session->ctxt = DPAA_SEC_AEAD;
+	if (!dpaa_sec_iv_offset_valid(xform->aead.iv.offset)) {
+		DPAA_SEC_ERR("Invalid aead IV offset %u",
+			     xform->aead.iv.offset);
+		return -EINVAL;
+	}
 	session->iv.length = xform->aead.iv.length;
 	session->iv.offset = xform->aead.iv.offset;
 	session->auth_only_len = xform->aead.aad_length;

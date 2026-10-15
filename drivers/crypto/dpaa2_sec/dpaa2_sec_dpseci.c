@@ -1704,6 +1704,14 @@ dpaa2_sec_fd_to_mbuf(const struct qbman_fd *fd,
 	return op;
 }
 
+static inline int
+dpaa2_sec_iv_offset_valid(uint16_t offset)
+{
+	return offset >= sizeof(struct rte_crypto_op) +
+			sizeof(struct rte_crypto_sym_op) &&
+			offset <= UINT16_MAX - sizeof(uint32_t);
+}
+
 static void
 dpaa2_sec_dump(struct rte_crypto_op *op, FILE *f)
 {
@@ -2201,6 +2209,13 @@ dpaa2_sec_cipher_init(struct rte_crypto_sym_xform *xform,
 	cipherdata.key_type = RTA_DATA_IMM;
 
 	/* Set IV parameters */
+	if (!dpaa2_sec_iv_offset_valid(xform->cipher.iv.offset)) {
+		DPAA2_SEC_ERR("Invalid cipher IV offset %u",
+			      xform->cipher.iv.offset);
+		rte_free_sensitive(session->cipher_key.data);
+		rte_free(priv);
+		return -EINVAL;
+	}
 	session->iv.offset = xform->cipher.iv.offset;
 	session->iv.length = xform->cipher.iv.length;
 	session->dir = (xform->cipher.op == RTE_CRYPTO_CIPHER_OP_ENCRYPT) ?
@@ -2394,6 +2409,12 @@ dpaa2_sec_auth_init(struct rte_crypto_sym_xform *xform,
 		authdata.algtype = OP_ALG_ALGSEL_SNOW_F9;
 		authdata.algmode = OP_ALG_AAI_F9;
 		session->auth_alg = RTE_CRYPTO_AUTH_SNOW3G_UIA2;
+		if (!dpaa2_sec_iv_offset_valid(xform->auth.iv.offset)) {
+			DPAA2_SEC_ERR("Invalid auth IV offset %u",
+				      xform->auth.iv.offset);
+			ret = -EINVAL;
+			goto error_out;
+		}
 		session->iv.offset = xform->auth.iv.offset;
 		session->iv.length = xform->auth.iv.length;
 		bufsize = cnstr_shdsc_snow_f9(priv->flc_desc[DESC_INITFINAL].desc,
@@ -2405,6 +2426,12 @@ dpaa2_sec_auth_init(struct rte_crypto_sym_xform *xform,
 		authdata.algtype = OP_ALG_ALGSEL_ZUCA;
 		authdata.algmode = OP_ALG_AAI_F9;
 		session->auth_alg = RTE_CRYPTO_AUTH_ZUC_EIA3;
+		if (!dpaa2_sec_iv_offset_valid(xform->auth.iv.offset)) {
+			DPAA2_SEC_ERR("Invalid auth IV offset %u",
+				      xform->auth.iv.offset);
+			ret = -EINVAL;
+			goto error_out;
+		}
 		session->iv.offset = xform->auth.iv.offset;
 		session->iv.length = xform->auth.iv.length;
 		bufsize = cnstr_shdsc_zuca(priv->flc_desc[DESC_INITFINAL].desc,
@@ -2532,6 +2559,11 @@ dpaa2_sec_aead_init(struct rte_crypto_sym_xform *xform,
 	PMD_INIT_FUNC_TRACE();
 
 	/* Set IV parameters */
+	if (!dpaa2_sec_iv_offset_valid(aead_xform->iv.offset)) {
+		DPAA2_SEC_ERR("Invalid aead IV offset %u",
+			      aead_xform->iv.offset);
+		return -EINVAL;
+	}
 	session->iv.offset = aead_xform->iv.offset;
 	session->iv.length = aead_xform->iv.length;
 	session->ctxt_type = DPAA2_SEC_AEAD;
@@ -2665,6 +2697,11 @@ dpaa2_sec_aead_chain_init(struct rte_crypto_sym_xform *xform,
 	}
 
 	/* Set IV parameters */
+	if (!dpaa2_sec_iv_offset_valid(cipher_xform->iv.offset)) {
+		DPAA2_SEC_ERR("Invalid cipher IV offset %u",
+			      cipher_xform->iv.offset);
+		return -EINVAL;
+	}
 	session->iv.offset = cipher_xform->iv.offset;
 	session->iv.length = cipher_xform->iv.length;
 
