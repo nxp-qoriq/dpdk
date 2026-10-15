@@ -3588,8 +3588,18 @@ dpaa2_sec_set_pdcp_session(struct rte_cryptodev *dev,
 	session->pdcp.hfn_threshold = pdcp_xform->hfn_threshold;
 	session->pdcp.hfn_ovd = pdcp_xform->hfn_ovrd;
 	/* hfv ovd offset location is stored in iv.offset value*/
-	if (cipher_xform)
+	if (cipher_xform) {
+		if (cipher_xform->iv.offset <
+				sizeof(struct rte_crypto_op) +
+				sizeof(struct rte_crypto_sym_op) ||
+				cipher_xform->iv.offset >
+				UINT16_MAX - sizeof(uint32_t)) {
+			DPAA2_SEC_ERR("Invalid hfn_ovd_offset %u",
+				      cipher_xform->iv.offset);
+			goto out;
+		}
 		session->pdcp.hfn_ovd_offset = cipher_xform->iv.offset;
+	}
 
 	cipherdata.key = (size_t)session->cipher_key.data;
 	cipherdata.keylen = session->cipher_key.length;

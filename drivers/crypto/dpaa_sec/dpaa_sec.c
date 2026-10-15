@@ -3281,8 +3281,19 @@ dpaa_sec_set_pdcp_session(struct rte_cryptodev *dev,
 	session->pdcp.hfn_threshold = pdcp_xform->hfn_threshold;
 	session->pdcp.hfn_ovd = pdcp_xform->hfn_ovrd;
 	session->pdcp.sdap_enabled = pdcp_xform->sdap_enabled;
-	if (cipher_xform)
+	if (cipher_xform) {
+		if (cipher_xform->iv.offset <
+				sizeof(struct rte_crypto_op) +
+				sizeof(struct rte_crypto_sym_op) ||
+				cipher_xform->iv.offset >
+				UINT16_MAX - sizeof(uint32_t)) {
+			DPAA_SEC_ERR("Invalid hfn_ovd_offset %u",
+				     cipher_xform->iv.offset);
+			ret = -EINVAL;
+			goto out;
+		}
 		session->pdcp.hfn_ovd_offset = cipher_xform->iv.offset;
+	}
 
 	rte_spinlock_lock(&dev_priv->lock);
 	for (i = 0; i < MAX_DPAA_CORES; i++) {
