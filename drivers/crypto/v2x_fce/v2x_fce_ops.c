@@ -24,6 +24,11 @@ fce_cipher_init(struct fce_crypto_private *internals,
 		sess->cipher.iv_offset = 0;
 		break;
 	case RTE_CRYPTO_CIPHER_AES_CBC:
+		if (xform->cipher.iv.length > FCE_MAX_IV_LEN) {
+			FCE_ERR("Invalid cipher IV length %u",
+				xform->cipher.iv.length);
+			return -EINVAL;
+		}
 		sess->cipher.iv_len = xform->cipher.iv.length;
 		sess->cipher.iv_offset = xform->cipher.iv.offset;
 		break;
@@ -125,6 +130,11 @@ fce_aead_init(struct fce_crypto_session *sess,
 
 	sess->aead.algo = xform->aead.algo;
 	sess->aead.op = xform->aead.op;
+	if (xform->aead.iv.length > FCE_MAX_IV_LEN) {
+		FCE_ERR("Invalid aead IV length %u", xform->aead.iv.length);
+		return -EINVAL;
+	}
+
 	sess->aead.key_slot = 0;
 	sess->aead.keylen = xform->aead.key.length;
 	sess->aead.iv_len = xform->aead.iv.length;

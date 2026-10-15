@@ -22,6 +22,7 @@
 #define FCE_REQ_ID_DIFF	0x10
 #define FCE_MAX_OPS	252
 #define FCE_MAX_KEYSLOT	8
+#define FCE_MAX_IV_LEN	16
 
 #define REQ_VERIFY_FAIL	0x6029
 
