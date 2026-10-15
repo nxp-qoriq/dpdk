@@ -573,6 +573,12 @@ dpaa_eth_fd_to_mbuf(struct dpaa_if *dpaa_intf, const struct qm_fd *fd)
 
 	DPAA_DP_LOG(DEBUG, " FD--->MBUF off %d len = %d", offset, length);
 
+	if (unlikely((uint32_t)offset + length > bp_info->size)) {
+		DPAA_PMD_ERR("Invalid FD offset/length: off=%u len=%u size=%u",
+			     offset, length, bp_info->size);
+		return NULL;
+	}
+
 	/* Ignoring case when format != qm_fd_contig */
 	ptr = DPAA_MEMPOOL_PTOV(bp_info, qm_fd_addr(fd));
 
