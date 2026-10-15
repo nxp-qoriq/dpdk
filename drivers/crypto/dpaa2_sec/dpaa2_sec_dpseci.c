@@ -2282,7 +2282,7 @@ dpaa2_sec_cipher_init(struct rte_crypto_sym_xform *xform,
 	return ret;
 
 error_out:
-	rte_free(session->cipher_key.data);
+	rte_free_sensitive(session->cipher_key.data);
 	rte_free(priv);
 	return ret;
 }
@@ -2512,7 +2512,7 @@ dpaa2_sec_auth_init(struct rte_crypto_sym_xform *xform,
 	return ret;
 
 error_out:
-	rte_free(session->auth_key.data);
+	rte_free_sensitive(session->auth_key.data);
 	rte_free(priv);
 	return ret;
 }
@@ -2630,7 +2630,7 @@ dpaa2_sec_aead_init(struct rte_crypto_sym_xform *xform,
 	return ret;
 
 error_out:
-	rte_free(session->aead_key.data);
+	rte_free_sensitive(session->aead_key.data);
 	rte_free(priv);
 	return ret;
 }
@@ -2691,7 +2691,7 @@ dpaa2_sec_aead_chain_init(struct rte_crypto_sym_xform *xform,
 					     RTE_CACHE_LINE_SIZE);
 	if (session->auth_key.data == NULL && auth_xform->key.length > 0) {
 		DPAA2_SEC_ERR("No Memory for auth key");
-		rte_free(session->cipher_key.data);
+		rte_free_sensitive(session->cipher_key.data);
 		rte_free(priv);
 		return -ENOMEM;
 	}
@@ -2850,8 +2850,8 @@ dpaa2_sec_aead_chain_init(struct rte_crypto_sym_xform *xform,
 	return ret;
 
 error_out:
-	rte_free(session->cipher_key.data);
-	rte_free(session->auth_key.data);
+	rte_free_sensitive(session->cipher_key.data);
+	rte_free_sensitive(session->auth_key.data);
 	rte_free(priv);
 	return ret;
 }
@@ -3488,8 +3488,8 @@ dpaa2_sec_set_ipsec_session(struct rte_cryptodev *dev,
 
 	return 0;
 out:
-	rte_free(session->auth_key.data);
-	rte_free(session->cipher_key.data);
+	rte_free_sensitive(session->auth_key.data);
+	rte_free_sensitive(session->cipher_key.data);
 	rte_free(priv);
 	return ret;
 }
@@ -3622,7 +3622,7 @@ dpaa2_sec_set_pdcp_session(struct rte_cryptodev *dev,
 		if (!session->auth_key.data &&
 		    auth_xform->key.length > 0) {
 			DPAA2_SEC_ERR("No Memory for auth key");
-			rte_free(session->cipher_key.data);
+			rte_free_sensitive(session->cipher_key.data);
 			rte_free(priv);
 			return -ENOMEM;
 		}
@@ -3795,8 +3795,8 @@ dpaa2_sec_set_pdcp_session(struct rte_cryptodev *dev,
 
 	return 0;
 out:
-	rte_free(session->auth_key.data);
-	rte_free(session->cipher_key.data);
+	rte_free_sensitive(session->auth_key.data);
+	rte_free_sensitive(session->cipher_key.data);
 	rte_free(priv);
 	return -EINVAL;
 }
@@ -3844,8 +3844,8 @@ dpaa2_sec_security_session_destroy(void *dev __rte_unused,
 
 	if (sess_priv) {
 		rte_free(s->ctxt);
-		rte_free(s->cipher_key.data);
-		rte_free(s->auth_key.data);
+		rte_free_sensitive(s->cipher_key.data);
+		rte_free_sensitive(s->auth_key.data);
 		memset(s, 0, sizeof(dpaa2_sec_session));
 	}
 	return 0;
@@ -3910,8 +3910,8 @@ dpaa2_sec_sym_session_clear(struct rte_cryptodev *dev __rte_unused,
 
 	if (s) {
 		rte_free(s->ctxt);
-		rte_free(s->cipher_key.data);
-		rte_free(s->auth_key.data);
+		rte_free_sensitive(s->cipher_key.data);
+		rte_free_sensitive(s->auth_key.data);
 	}
 }
 

@@ -2556,10 +2556,10 @@ static inline void
 free_session_data(dpaa_sec_session *s)
 {
 	if (is_aead(s))
-		rte_free(s->aead_key.data);
+		rte_free_sensitive(s->aead_key.data);
 	else {
-		rte_free(s->auth_key.data);
-		rte_free(s->cipher_key.data);
+		rte_free_sensitive(s->auth_key.data);
+		rte_free_sensitive(s->cipher_key.data);
 	}
 	memset(s, 0, sizeof(dpaa_sec_session));
 }
@@ -3247,7 +3247,7 @@ dpaa_sec_set_pdcp_session(struct rte_cryptodev *dev,
 			DPAA_SEC_ERR("Crypto: Unsupported auth alg %s (%u)",
 			rte_cryptodev_get_auth_algo_string(session->auth_alg),
 				      session->auth_alg);
-			rte_free(session->cipher_key.data);
+			rte_free_sensitive(session->cipher_key.data);
 			return -EINVAL;
 		}
 		session->auth_key.data = rte_zmalloc(NULL,
@@ -3256,7 +3256,7 @@ dpaa_sec_set_pdcp_session(struct rte_cryptodev *dev,
 		if (!session->auth_key.data &&
 		    auth_xform->key.length > 0) {
 			DPAA_SEC_ERR("No Memory for auth key");
-			rte_free(session->cipher_key.data);
+			rte_free_sensitive(session->cipher_key.data);
 			return -ENOMEM;
 		}
 		session->auth_key.length = auth_xform->key.length;
@@ -3297,8 +3297,8 @@ dpaa_sec_set_pdcp_session(struct rte_cryptodev *dev,
 	rte_spinlock_unlock(&dev_priv->lock);
 	return 0;
 out:
-	rte_free(session->auth_key.data);
-	rte_free(session->cipher_key.data);
+	rte_free_sensitive(session->auth_key.data);
+	rte_free_sensitive(session->cipher_key.data);
 	memset(session, 0, sizeof(dpaa_sec_session));
 	return ret;
 }
