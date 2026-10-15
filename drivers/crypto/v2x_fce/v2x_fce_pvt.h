@@ -23,6 +23,8 @@
 #define FCE_MAX_OPS	252
 #define FCE_MAX_KEYSLOT	8
 #define FCE_MAX_IV_LEN	16
+#define FCE_MAX_AES_KEY_LEN	32
+#define FCE_MAX_HMAC_KEY_LEN	128
 
 #define REQ_VERIFY_FAIL	0x6029
 

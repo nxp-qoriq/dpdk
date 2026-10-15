@@ -170,6 +170,11 @@ fce_load_aes_key(void *mu_base,
 	struct fce_msg msg = {0};
 	int ret;
 
+	if (keylen > FCE_MAX_AES_KEY_LEN) {
+		FCE_ERR("Invalid AES key length %zu", keylen);
+		return -EINVAL;
+	}
+
 	/* message header */
 	msg.version = FCE_VERSION;
 	msg.size = FCE_LOAD_AES_KEY_REQ_SZ >> 2;
@@ -197,6 +202,11 @@ fce_load_hmac_key(void *mu_base,
 {
 	struct fce_msg msg = {0};
 	int ret;
+
+	if (keylen > FCE_MAX_HMAC_KEY_LEN) {
+		FCE_ERR("Invalid HMAC key length %zu", keylen);
+		return -EINVAL;
+	}
 
 	/* message header */
 	msg.version = FCE_VERSION;
