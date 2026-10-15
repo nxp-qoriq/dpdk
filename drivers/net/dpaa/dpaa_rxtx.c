@@ -491,6 +491,11 @@ dpaa_eth_sg_to_mbuf(struct dpaa_if *dpaa_intf, const struct qm_fd *fd)
 	hw_sg_to_cpu(sg_temp);
 	temp = (struct rte_mbuf *)((char *)vaddr - bp_info->meta_data_size);
 	sg_vaddr = DPAA_MEMPOOL_PTOV(bp_info, qm_sg_entry_get64(sg_temp));
+	if (!sg_vaddr) {
+		DPAA_PMD_ERR("unable to convert physical address");
+		rte_pktmbuf_free_seg(temp);
+		return NULL;
+	}
 
 	first_seg = (struct rte_mbuf *)((char *)sg_vaddr -
 						bp_info->meta_data_size);
@@ -512,6 +517,12 @@ dpaa_eth_sg_to_mbuf(struct dpaa_if *dpaa_intf, const struct qm_fd *fd)
 		hw_sg_to_cpu(sg_temp);
 		sg_vaddr = DPAA_MEMPOOL_PTOV(bp_info,
 					     qm_sg_entry_get64(sg_temp));
+		if (!sg_vaddr) {
+			DPAA_PMD_ERR("unable to convert physical address");
+			rte_pktmbuf_free_seg(temp);
+			rte_pktmbuf_free(first_seg);
+			return NULL;
+		}
 		cur_seg = (struct rte_mbuf *)((char *)sg_vaddr -
 						      bp_info->meta_data_size);
 		cur_seg->data_off = sg_temp->offset;
