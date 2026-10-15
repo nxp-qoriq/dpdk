@@ -53,10 +53,15 @@ dpaa2_dev_rx_parse_offset(struct dpaa2_dev_priv *priv,
 	fd_addr = (size_t)DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
 	annotation = (void *)(fd_addr + DPAA2_FD_PTA_SIZE);
 
-	RTE_ASSERT(priv->psr_dynfield_offset >=
-		offsetof(struct rte_mbuf, dynfield1[0]) &&
-		priv->psr_dynfield_offset < (sizeof(struct rte_mbuf) -
-		sizeof(struct dpaa2_dyn_rx_protocol_pos)));
+	if (unlikely(priv->psr_dynfield_offset <
+			(int)offsetof(struct rte_mbuf, dynfield1[0]) ||
+			priv->psr_dynfield_offset >
+			(int)(sizeof(struct rte_mbuf) -
+			sizeof(struct dpaa2_dyn_rx_protocol_pos)))) {
+		DPAA2_PMD_ERR("Invalid psr_dynfield_offset %d",
+			      priv->psr_dynfield_offset);
+		return;
+	}
 	pos = (void *)((uint8_t *)mbuf + priv->psr_dynfield_offset);
 
 	word6 = rte_be_to_cpu_64(annotation->word6);
