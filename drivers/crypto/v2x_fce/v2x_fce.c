@@ -379,6 +379,7 @@ fce_cryptodev_create(const char *name,
 	internals->num_cipher_keyslot = FCE_MAX_KEYSLOT;
 	internals->num_auth_keyslot = FCE_MAX_KEYSLOT;
 	internals->max_nb_queue_pairs = init_params->max_nb_queue_pairs;
+	rte_spinlock_init(&internals->keyslot_lock);
 
 	/* create dispatcher thread */
 	internals->args = malloc(sizeof(dispatcher_args_t));

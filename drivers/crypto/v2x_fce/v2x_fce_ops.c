@@ -32,7 +32,9 @@ fce_cipher_init(struct fce_crypto_private *internals,
 		return -ENOTSUP;
 	}
 
+	rte_spinlock_lock(&internals->keyslot_lock);
 	if (!internals->num_cipher_keyslot) {
+		rte_spinlock_unlock(&internals->keyslot_lock);
 		FCE_ERR("Max Cipher keyslot: %u, available %u",
 			 FCE_MAX_KEYSLOT, internals->num_cipher_keyslot);
 		return -1;
@@ -42,6 +44,7 @@ fce_cipher_init(struct fce_crypto_private *internals,
 	sess->cipher.op = xform->cipher.op;
 	sess->cipher.key_slot = FCE_MAX_KEYSLOT - internals->num_cipher_keyslot;
 	internals->num_cipher_keyslot--;
+	rte_spinlock_unlock(&internals->keyslot_lock);
 	sess->cipher.keylen = xform->cipher.key.length;
 
 	return fce_load_aes_key(sess->fce_mu_base,
@@ -85,7 +88,9 @@ fce_auth_init(struct fce_crypto_private *internals,
 	}
 
 	/* HMAC operations requires loading key */
+	rte_spinlock_lock(&internals->keyslot_lock);
 	if (!internals->num_auth_keyslot) {
+		rte_spinlock_unlock(&internals->keyslot_lock);
 		FCE_ERR("Max Auth keyslot: %u, available %u",
 			 FCE_MAX_KEYSLOT, internals->num_auth_keyslot);
 		return -1;
@@ -95,6 +100,7 @@ fce_auth_init(struct fce_crypto_private *internals,
 			 HMAC_GEN : HMAC_VERIFY;
 	sess->auth.key_slot = FCE_MAX_KEYSLOT - internals->num_auth_keyslot;
 	internals->num_auth_keyslot--;
+	rte_spinlock_unlock(&internals->keyslot_lock);
 	sess->auth.keylen = xform->auth.key.length;
 
 	return fce_load_hmac_key(sess->fce_mu_base,

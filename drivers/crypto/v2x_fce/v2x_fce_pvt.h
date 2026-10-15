@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <pthread.h>
 #include <rte_cryptodev.h>
+#include <rte_spinlock.h>
 #include "v2x_fce_log.h"
 
 #define HMAC_GEN	0
@@ -87,6 +88,7 @@ struct fce_crypto_private {
 	uint32_t max_nb_queue_pairs;
 	pthread_t dispatcher_tid;
 	dispatcher_args_t *args;
+	rte_spinlock_t keyslot_lock;
 };
 
 /* Get cryptodev capabilities */
