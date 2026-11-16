@@ -2,37 +2,37 @@
   "SPDXID": "SPDXRef-DOCUMENT",
   "spdxVersion": "SPDX-2.3",
   "creationInfo": {
-    "created": "2026-08-26T03:37:38Z",
+    "created": "2026-11-15T12:27:22Z",
     "creators": [
       "Organization: NXP"
     ],
     "licenseListVersion": "3.28"
   },
-  "name": "dpdk-lf-6.18.37-2.1.0",
+  "name": "dpdk-lf-6.18.54-2.2.0",
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://nxp.com/spdx/9d2214e2-521a-4da5-bcfc-d7f071fbf30b",
+  "documentNamespace": "https://nxp.com/spdx/28347d5b-bc7e-497a-81aa-56023698e535",
   "packages": [
     {
-      "SPDXID": "SPDXRef-package-9d2214e2-521a-4da5-bcfc-d7f071fbf30b",
+      "SPDXID": "SPDXRef-package-28347d5b-bc7e-497a-81aa-56023698e535",
       "name": "dpdk",
-      "versionInfo": "lf-6.18.37-2.1.0",
-      "licenseConcluded": "BSD-3-Clause",
-      "licenseDeclared": "BSD-3-Clause",
-      "downloadLocation": "https://github.com/nxp-qoriq/dpdk -b lf-6.18.37-2.1.0",
+      "versionInfo": "lf-6.18.54-2.2.0",
+      "licenseConcluded": "(BSD-3-Clause)",
+      "licenseDeclared": "(BSD-3-Clause)",
+      "downloadLocation": "https://github.com/nxp-qoriq/dpdk -b lf-6.18.54-2.2.0",
       "originator": "Organization: NXP",
       "supplier": "NOASSERTION",
       "externalRefs": [],
       "filesAnalyzed": false
     },
     {
-      "SPDXID": "SPDXRef-package-9d2214e2-521a-4da5-bcfc-d7f071fbf30b---52537263-6d8f-430b-9d3b-e6fbcbb5583e",
+      "SPDXID": "SPDXRef-package-52537263-6d8f-430b-9d3b-e6fbcbb5583e",
       "name": "DPDK",
       "versionInfo": "v25.11",
       "licenseConcluded": "BSD-3-Clause",
       "licenseDeclared": "BSD-3-Clause",
       "homepage": "https://www.dpdk.org",
       "downloadLocation": "NOASSERTION",
-      "originator": "Organization: DPDK",
+      "originator": "Organization: unknown",
       "supplier": "NOASSERTION",
       "externalRefs": [
         {
@@ -58,12 +58,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-package-9d2214e2-521a-4da5-bcfc-d7f071fbf30b"
+      "relatedSpdxElement": "SPDXRef-package-28347d5b-bc7e-497a-81aa-56023698e535"
     },
     {
-      "spdxElementId": "SPDXRef-package-9d2214e2-521a-4da5-bcfc-d7f071fbf30b",
+      "spdxElementId": "SPDXRef-package-28347d5b-bc7e-497a-81aa-56023698e535",
       "relationshipType": "CONTAINS",
-      "relatedSpdxElement": "SPDXRef-package-9d2214e2-521a-4da5-bcfc-d7f071fbf30b---52537263-6d8f-430b-9d3b-e6fbcbb5583e"
+      "relatedSpdxElement": "SPDXRef-package-52537263-6d8f-430b-9d3b-e6fbcbb5583e"
     }
   ]
 }
