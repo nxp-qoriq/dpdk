@@ -71,6 +71,152 @@ enetfec_get_devargs(struct rte_eth_dev *dev, const char *key)
 	return 1;
 }
 
+static int
+enetfec_mdio_read(struct enetfec_private *fep, int phy, int reg)
+{
+	uint8_t *base = (uint8_t *)fep->hw_baseaddr_v;
+	int i;
+
+	rte_write32(ENETFEC_EIR_MII, base + ENETFEC_EIR);
+	rte_write32(ENETFEC_MMFR_ST | ENETFEC_MMFR_OP_READ |
+		ENETFEC_MMFR_PA(phy) | ENETFEC_MMFR_RA(reg) | ENETFEC_MMFR_TA,
+		base + ENETFEC_MMFR);
+	for (i = 0; i < ENETFEC_MDIO_TIMEOUT; i++) {
+		if (rte_read32(base + ENETFEC_EIR) & ENETFEC_EIR_MII) {
+			rte_write32(ENETFEC_EIR_MII, base + ENETFEC_EIR);
+			return ENETFEC_MMFR_DATA(rte_read32(base + ENETFEC_MMFR));
+		}
+		rte_delay_us(2);
+	}
+	ENETFEC_PMD_ERR("MDIO read timeout, phy %d reg %d", phy, reg);
+	return -1;
+}
+
+/*
+ * fec_uio does not attach the PHY, so read the negotiated speed, duplex
+ * and link state from the PHY directly.
+ */
+static void
+enetfec_phy_resolve(struct enetfec_private *fep)
+{
+	int bmcr, bmsr, adv, lpa, ctrl1000, stat1000, common, addr, id;
+
+	if (fep->phy_addr < 0) {
+		for (addr = 0; addr < 32; addr++) {
+			id = enetfec_mdio_read(fep, addr, ENETFEC_MII_PHYSID1);
+			if (id > 0 && id != 0xffff) {
+				fep->phy_addr = addr;
+				break;
+			}
+		}
+		if (fep->phy_addr < 0)
+			ENETFEC_PMD_WARN("No PHY found on MDIO, assume 1G full duplex");
+	}
+
+	fep->link_speed = RTE_ETH_SPEED_NUM_1G;
+	fep->link_duplex = RTE_ETH_LINK_FULL_DUPLEX;
+	fep->link_up = 1;
+
+	if (fep->phy_addr < 0)
+		return;
+
+	addr = fep->phy_addr;
+	bmcr = enetfec_mdio_read(fep, addr, ENETFEC_MII_BMCR);
+	/* BMSR link status is latched low, read it twice */
+	enetfec_mdio_read(fep, addr, ENETFEC_MII_BMSR);
+	bmsr = enetfec_mdio_read(fep, addr, ENETFEC_MII_BMSR);
+	adv = enetfec_mdio_read(fep, addr, ENETFEC_MII_ADVERTISE);
+	lpa = enetfec_mdio_read(fep, addr, ENETFEC_MII_LPA);
+	ctrl1000 = enetfec_mdio_read(fep, addr, ENETFEC_MII_CTRL1000);
+	stat1000 = enetfec_mdio_read(fep, addr, ENETFEC_MII_STAT1000);
+	if (bmcr < 0 || bmsr < 0 || adv < 0 || lpa < 0 ||
+	    ctrl1000 < 0 || stat1000 < 0) {
+		ENETFEC_PMD_WARN("PHY read failed, assume 1G full duplex");
+		return;
+	}
+
+	fep->link_up = !!(bmsr & ENETFEC_BMSR_LSTATUS);
+
+	if (!(bmcr & ENETFEC_BMCR_ANENABLE)) {
+		if (bmcr & ENETFEC_BMCR_SPEED1000)
+			fep->link_speed = RTE_ETH_SPEED_NUM_1G;
+		else if (bmcr & ENETFEC_BMCR_SPEED100)
+			fep->link_speed = RTE_ETH_SPEED_NUM_100M;
+		else
+			fep->link_speed = RTE_ETH_SPEED_NUM_10M;
+		fep->link_duplex = (bmcr & ENETFEC_BMCR_FULLDPLX) ?
+			RTE_ETH_LINK_FULL_DUPLEX : RTE_ETH_LINK_HALF_DUPLEX;
+		return;
+	}
+
+	if ((ctrl1000 & ENETFEC_CTL1000_FULL) &&
+	    (stat1000 & ENETFEC_STAT1000_FULL)) {
+		fep->link_speed = RTE_ETH_SPEED_NUM_1G;
+		fep->link_duplex = RTE_ETH_LINK_FULL_DUPLEX;
+		return;
+	}
+	if ((ctrl1000 & ENETFEC_CTL1000_HALF) &&
+	    (stat1000 & ENETFEC_STAT1000_HALF)) {
+		fep->link_speed = RTE_ETH_SPEED_NUM_1G;
+		fep->link_duplex = RTE_ETH_LINK_HALF_DUPLEX;
+		return;
+	}
+
+	common = adv & lpa;
+	if (common & (ENETFEC_ADV_100FULL | ENETFEC_ADV_100HALF))
+		fep->link_speed = RTE_ETH_SPEED_NUM_100M;
+	else
+		fep->link_speed = RTE_ETH_SPEED_NUM_10M;
+	fep->link_duplex = (common & (ENETFEC_ADV_100FULL | ENETFEC_ADV_10FULL)) ?
+		RTE_ETH_LINK_FULL_DUPLEX : RTE_ETH_LINK_HALF_DUPLEX;
+}
+
+/* Disabling the MAC resets the HW ring pointers, so reset the SW side too */
+static void
+enetfec_reset_rings(struct enetfec_private *fep)
+{
+	struct bufdesc *bdp;
+	unsigned int i, q;
+	uint16_t sc;
+
+	for (q = 0; q < fep->max_rx_queues; q++) {
+		struct enetfec_priv_rx_q *rxq = fep->rx_queues[q];
+
+		if (rxq == NULL)
+			continue;
+		bdp = rxq->bd.base;
+		for (i = 0; i < rxq->bd.ring_size; i++) {
+			sc = rte_read32(&bdp->bd_bufaddr) ? RX_BD_EMPTY : 0;
+			if (bdp == rxq->bd.last)
+				sc |= RX_BD_WRAP;
+			rte_write16(rte_cpu_to_le_16(sc), &bdp->bd_sc);
+			bdp = enet_get_nextdesc(bdp, &rxq->bd);
+		}
+		rxq->bd.cur = rxq->bd.base;
+	}
+
+	for (q = 0; q < fep->max_tx_queues; q++) {
+		struct enetfec_priv_tx_q *txq = fep->tx_queues[q];
+
+		if (txq == NULL)
+			continue;
+		bdp = txq->bd.base;
+		for (i = 0; i < txq->bd.ring_size; i++) {
+			if (txq->tx_mbuf[i] != NULL) {
+				rte_pktmbuf_free(txq->tx_mbuf[i]);
+				txq->tx_mbuf[i] = NULL;
+			}
+			rte_write32(0, &bdp->bd_bufaddr);
+			rte_write16(rte_cpu_to_le_16(bdp == txq->bd.last ?
+				TX_BD_WRAP : 0), &bdp->bd_sc);
+			bdp = enet_get_nextdesc(bdp, &txq->bd);
+		}
+		txq->bd.cur = txq->bd.base;
+		txq->dirty_tx = txq->bd.last;
+	}
+	rte_wmb();
+}
+
 /*
  * This function is called to start or restart the ENETFEC during a link
  * change, transmit timeout, or to reconfigure the ENETFEC. The network
@@ -85,11 +231,33 @@ enetfec_restart(struct rte_eth_dev *dev)
 	uint32_t val;
 	int i;
 
+	/* Disable the MAC before reprogramming it */
+	rte_write32(0, (uint8_t *)fep->hw_baseaddr_v + ENETFEC_ECR);
+	rte_delay_us(10);
+
+	enetfec_phy_resolve(fep);
+
+	enetfec_reset_rings(fep);
+	for (i = 0; i < fep->max_rx_queues; i++) {
+		if (fep->rx_queues[i] == NULL)
+			continue;
+		rte_write32(rte_cpu_to_le_32(fep->bd_addr_p_r[i]),
+			(uint8_t *)fep->hw_baseaddr_v + ENETFEC_RD_START(i));
+		rte_write32(rte_cpu_to_le_32(PKT_MAX_BUF_SIZE),
+			(uint8_t *)fep->hw_baseaddr_v + ENETFEC_MRB_SIZE(i));
+	}
+	for (i = 0; i < fep->max_tx_queues; i++) {
+		if (fep->tx_queues[i] == NULL)
+			continue;
+		rte_write32(rte_cpu_to_le_32(fep->bd_addr_p_t[i]),
+			(uint8_t *)fep->hw_baseaddr_v + ENETFEC_TD_START(i));
+	}
+
 	/* Clear any outstanding interrupt. */
 	writel(0xffffffff, (uint8_t *)fep->hw_baseaddr_v + ENETFEC_EIR);
 
 	/* Enable MII mode */
-	if (fep->full_duplex == FULL_DUPLEX) {
+	if (fep->link_duplex == RTE_ETH_LINK_FULL_DUPLEX) {
 		/* FD enable */
 		rte_write32(rte_cpu_to_le_32(0x04),
 			(uint8_t *)fep->hw_baseaddr_v + ENETFEC_TCR);
@@ -122,9 +290,10 @@ enetfec_restart(struct rte_eth_dev *dev)
 		/* Enable flow control and length check */
 		rcntl |= 0x40000000 | 0x00000020;
 
-		/* RGMII, RMII or MII */
+		/* RGMII */
 		rcntl |= RTE_BIT32(6);
-		ecntl |= RTE_BIT32(5);
+		if (fep->link_speed == RTE_ETH_SPEED_NUM_1G)
+			ecntl |= ENETFEC_ECR_SPEED;
 	}
 
 	/* enable pause frame*/
@@ -276,16 +445,19 @@ static int
 enetfec_eth_link_update(struct rte_eth_dev *dev,
 			int wait_to_complete __rte_unused)
 {
+	struct enetfec_private *fep = dev->data->dev_private;
 	struct rte_eth_link link;
-	unsigned int lstatus = 1;
+
+	enetfec_phy_resolve(fep);
 
 	memset(&link, 0, sizeof(struct rte_eth_link));
-
-	link.link_status = lstatus;
-	link.link_speed = RTE_ETH_SPEED_NUM_1G;
+	link.link_status = fep->link_up ? RTE_ETH_LINK_UP : RTE_ETH_LINK_DOWN;
+	link.link_speed = fep->link_speed;
+	link.link_duplex = fep->link_duplex;
+	link.link_autoneg = RTE_ETH_LINK_AUTONEG;
 
 	ENETFEC_PMD_INFO("Port (%d) link is %s", dev->data->port_id,
-			 "Up");
+			 fep->link_up ? "Up" : "Down");
 
 	return rte_eth_linkstatus_set(dev, &link);
 }
@@ -607,6 +779,7 @@ enetfec_eth_init(struct rte_eth_dev *dev)
 	struct enetfec_private *fep = dev->data->dev_private;
 
 	fep->full_duplex = FULL_DUPLEX;
+	fep->phy_addr = -1;
 	dev->dev_ops = &enetfec_ops;
 	rte_eth_dev_probing_finish(dev);
 

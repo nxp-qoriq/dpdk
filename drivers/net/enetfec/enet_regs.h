@@ -57,6 +57,7 @@
 				   ENETFEC_MRB_SIZE_2 : ENETFEC_MRB_SIZE_0))
 
 #define ENETFEC_ETHEREN		((uint)0x00000002)
+#define ENETFEC_ECR_SPEED	((uint)0x00000020)
 #define ENETFEC_TXC_DLY		((uint)0x00010000)
 #define ENETFEC_RXC_DLY		((uint)0x00020000)
 
@@ -81,6 +82,7 @@
 #define ENETFEC_RDAR_0	0x010 /* Receive descriptor active register ring0 */
 #define ENETFEC_TDAR_0	0x014 /* Transmit descriptor active register ring0 */
 #define ENETFEC_ECR	0x024 /* Ethernet control register */
+#define ENETFEC_MMFR	0x040 /* MII management frame register */
 #define ENETFEC_MSCR	0x044 /* MII speed control register */
 #define ENETFEC_MIBC	0x064 /* MIB control and status register */
 #define ENETFEC_RCR	0x084 /* Receive control register */
@@ -114,5 +116,37 @@
 #define ENETFEC_R_FIFO_AEM	0x198 /* Rx FIFO almost empty threshold */
 #define ENETFEC_R_FIFO_AFL	0x19c /* Rx FIFO almost full threshold */
 #define ENETFEC_FRAME_TRL	0x1b0 /* Frame truncation length */
+
+#define ENETFEC_EIR_MII		((uint)0x00800000)
+#define ENETFEC_MDIO_TIMEOUT	15000
+
+#define ENETFEC_MMFR_ST		(1U << 30)
+#define ENETFEC_MMFR_OP_READ	(2U << 28)
+#define ENETFEC_MMFR_PA(v)	(((uint32_t)(v) & 0x1f) << 23)
+#define ENETFEC_MMFR_RA(v)	(((uint32_t)(v) & 0x1f) << 18)
+#define ENETFEC_MMFR_TA		(2U << 16)
+#define ENETFEC_MMFR_DATA(v)	((v) & 0xffff)
+
+/* PHY (IEEE 802.3 clause 22) registers */
+#define ENETFEC_MII_BMCR	0x00
+#define ENETFEC_MII_BMSR	0x01
+#define ENETFEC_MII_PHYSID1	0x02
+#define ENETFEC_MII_ADVERTISE	0x04
+#define ENETFEC_MII_LPA		0x05
+#define ENETFEC_MII_CTRL1000	0x09
+#define ENETFEC_MII_STAT1000	0x0a
+
+#define ENETFEC_BMCR_SPEED1000	0x0040
+#define ENETFEC_BMCR_FULLDPLX	0x0100
+#define ENETFEC_BMCR_ANENABLE	0x1000
+#define ENETFEC_BMCR_SPEED100	0x2000
+#define ENETFEC_BMSR_LSTATUS	0x0004
+#define ENETFEC_ADV_10FULL	0x0040
+#define ENETFEC_ADV_100HALF	0x0080
+#define ENETFEC_ADV_100FULL	0x0100
+#define ENETFEC_CTL1000_HALF	0x0100
+#define ENETFEC_CTL1000_FULL	0x0200
+#define ENETFEC_STAT1000_HALF	0x0400
+#define ENETFEC_STAT1000_FULL	0x0800
 
 #endif /*__ENETFEC_REGS_H */

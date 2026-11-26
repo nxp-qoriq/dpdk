@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Copyright 2020-2025 NXP
+ * Copyright 2020-2026 NXP
  */
 
 #ifndef __ENETFEC_ETHDEV_H__
@@ -163,6 +163,10 @@ struct enetfec_private {
 	struct enetfec_priv_rx_q *rx_queues[ENETFEC_MAX_Q];
 	struct enetfec_priv_tx_q *tx_queues[ENETFEC_MAX_Q];
 	uint8_t			reserve;
+	int			phy_addr;
+	uint32_t		link_speed;
+	int			link_duplex;
+	int			link_up;
 	struct dpaax_usmem_alloc alloc;
 	struct dpaax_usmem_ctx ctx;
 };
